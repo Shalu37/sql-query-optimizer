@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Smart Database Query Optimizer</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg: #0f1117; --panel: #171a23; --border: #2a2e3a;
+    --text: #e6e8ee; --muted: #8b90a0; --accent: #5b8cff;
+    --high: #ff5c5c; --medium: #ffb84d; --low: #4ade80;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: 'Segoe UI', system-ui, sans-serif;
+  }
+  header {
+    padding: 24px 32px; border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  header h1 { font-size: 20px; margin: 0; }
+  header span { color: var(--muted); font-size: 13px; }
+  main { max-width: 1000px; margin: 0 auto; padding: 32px; }
+  textarea {
+    width: 100%; min-height: 140px; background: var(--panel); color: var(--text);
+    border: 1px solid var(--border); border-radius: 8px; padding: 14px;
+    font-family: 'Fira Code', monospace; font-size: 14px; resize: vertical;
+  }
+  button {
+    background: var(--accent); color: white; border: none; padding: 10px 20px;
+    border-radius: 6px; font-size: 14px; cursor: pointer; margin-top: 12px;
+  }
+  button:hover { opacity: 0.9; }
+  button:disabled { opacity: 0.5; cursor: not-allowed; }
+  .stats { display: flex; gap: 16px; margin: 24px 0; }
+  .stat-card {
+    flex: 1; background: var(--panel); border: 1px solid var(--border);
+    border-radius: 8px; padding: 16px;
+  }
+  .stat-card .val { font-size: 24px; font-weight: 600; }
+  .stat-card .lbl { color: var(--muted); font-size: 13px; margin-top: 4px; }
+  .card {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+    padding: 20px; margin-top: 20px;
+  }
+  .badge {
+    display: inline-block; padding: 3px 10px; border-radius: 12px; font-size: 12px;
+    font-weight: 600; text-transform: uppercase;
+  }
+  .badge.HIGH { background: rgba(255,92,92,0.15); color: var(--high); }
+  .badge.MEDIUM { background: rgba(255,184,77,0.15); color: var(--medium); }
+  .badge.LOW { background: rgba(74,222,128,0.15); color: var(--low); }
+  .badge.NONE { background: rgba(139,144,160,0.15); color: var(--muted); }
+  pre {
+    background: #0b0d12; padding: 14px; border-radius: 6px; overflow-x: auto;
+    font-size: 13px; border: 1px solid var(--border);
+  }
+  .rec { border-left: 3px solid var(--accent); padding-left: 14px; margin-top: 14px; }
+  .warn { color: var(--medium); font-size: 13px; margin: 4px 0; }
+  .note { color: var(--muted); font-size: 13px; margin: 4px 0; }
+  table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); font-size: 13px; }
+  th { color: var(--muted); font-weight: 500; }
+  .copy-btn { background: transparent; border: 1px solid var(--border); color: var(--muted); font-size: 12px; padding: 4px 10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🔍 Smart Database Query Optimizer</h1>
+  <span id="db-status">checking database…</span>
+</header>
+
+<main>
+  <div class="card">
+    <label for="sql" style="color:var(--muted); font-size:13px;">Paste an SQL query</label>
+    <textarea id="sql" placeholder="SELECT * FROM orders WHERE customer_id = 102 AND order_date > '2026-01-01';"></textarea>
+    <button id="analyzeBtn" onclick="analyze()">Analyze Query</button>
+  </div>
+
+  <div class="stats" id="stats"></div>
+
+  <div id="result"></div>
+
+  <div class="card">
+    <h3>Recent Query History</h3>
+    <table id="historyTable">
+      <thead><tr><th>Time</th><th>Severity</th><th>Query</th><th>Exec (ms)</th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+</main>
+
+<script>
+const API = '/api/v1';
+
+async function checkHealth() {
+  try {
+    const res = await fetch(`${API}/health`);
+    const data = await res.json();
+    document.getElementById('db-status').textContent =
+      data.databaseReachable ? '🟢 Database connected' : '🟡 Database unreachable (static analysis mode)';
+  } catch (e) {
+    document.getElementById('db-status').textContent = '🔴 Backend unreachable';
+  }
+}
+
+async function loadStats() {
+  try {
+    const res = await fetch(`${API}/history/stats`);
+    const s = await res.json();
+    document.getElementById('stats').innerHTML = `
+      <div class="stat-card"><div class="val">${s.totalQueriesAnalyzed}</div><div class="lbl">Queries analyzed</div></div>
+      <div class="stat-card"><div class="val">${s.queriesWithIssues}</div><div class="lbl">Queries with issues</div></div>
+      <div class="stat-card"><div class="val">${s.averageExecutionTimeMs} ms</div><div class="lbl">Avg execution time</div></div>
+    `;
+  } catch (e) {}
+}
+
+async function loadHistory() {
+  try {
+    const res = await fetch(`${API}/history`);
+    const rows = await res.json();
+    const tbody = document.querySelector('#historyTable tbody');
+    tbody.innerHTML = rows.map(r => `
+      <tr>
+        <td>${new Date(r.executedAt).toLocaleString()}</td>
+        <td><span class="badge ${r.severity}">${r.severity}</span></td>
+        <td style="max-width:400px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(r.sqlQuery)}</td>
+        <td>${r.executionTimeMsBefore ?? '—'}</td>
+      </tr>
+    `).join('');
+  } catch (e) {}
+}
+
+function escapeHtml(str) {
+  return str.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function analyze() {
+  const sql = document.getElementById('sql').value.trim();
+  if (!sql) return;
+  const btn = document.getElementById('analyzeBtn');
+  btn.disabled = true; btn.textContent = 'Analyzing…';
+
+  try {
+    const res = await fetch(`${API}/query/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sql })
+    });
+    const data = await res.json();
+    renderResult(data);
+    loadStats();
+    loadHistory();
+  } catch (e) {
+    document.getElementById('result').innerHTML = `<div class="card">Error: ${e.message}</div>`;
+  } finally {
+    btn.disabled = false; btn.textContent = 'Analyze Query';
+  }
+}
+
+function renderResult(data) {
+  const recs = (data.recommendations || []).map(r => `
+    <div class="rec">
+      <strong>Table:</strong> ${r.table} &nbsp; <strong>Rows:</strong> ~${r.estimatedRows.toLocaleString()}<br>
+      <strong>Recommended index:</strong> (${r.columns.join(', ')})<br>
+      <strong>Estimated improvement:</strong> <span class="badge ${r.estimatedImprovement}">${r.estimatedImprovement}</span><br>
+      <strong>Reason:</strong> ${r.reason}
+      <pre>${r.createIndexStatement}</pre>
+    </div>
+  `).join('') || '<p class="note">No index recommendations — query looks efficient or table is small.</p>';
+
+  const warnings = (data.warnings || []).map(w => `<div class="warn">⚠ ${w}</div>`).join('');
+  const notes = (data.notes || []).map(n => `<div class="note">ℹ ${n}</div>`).join('');
+
+  const explain = data.explainPlanBefore
+    ? `<h4>EXPLAIN ANALYZE</h4><pre>${escapeHtml(data.explainPlanBefore)}</pre>${data.executionTimeMsBefore ? `<p>Execution time: <strong>${data.executionTimeMsBefore} ms</strong></p>` : ''}`
+    : '';
+
+  document.getElementById('result').innerHTML = `
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h3 style="margin:0;">Analysis Result</h3>
+        <span class="badge ${data.severity}">${data.severity}</span>
+      </div>
+      <p class="note">Tables: ${(data.parsedTables||[]).join(', ') || '—'} &nbsp;|&nbsp; Filter columns: ${(data.filterColumns||[]).join(', ') || '—'}</p>
+      ${warnings}${notes}
+      <h4>Recommendations</h4>
+      ${recs}
+      ${explain}
+    </div>
+  `;
+}
+
+checkHealth();
+loadStats();
+loadHistory();
+</script>
+</body>
+</html>
